@@ -24,6 +24,7 @@
 #include "data/data_user.h"
 #include "history/history.h"
 #include "history/view/history_view_element.h"
+#include "main/main_session.h"
 #include "ui/basic_click_handlers.h"
 #include "ui/image/image_location_factory.h"
 #include "ui/image/image_prepare.h"
