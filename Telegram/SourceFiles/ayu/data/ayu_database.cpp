@@ -413,6 +413,53 @@ void clearDeletedMessages(ID userId, ID dialogId, ID topicId) {
 	}
 }
 
+namespace {
+
+std::vector<std::string> CollectMediaPaths(const std::vector<DeletedMessage> &rows) {
+	std::vector<std::string> result;
+	for (const auto &row : rows) {
+		if (!row.mediaPath.empty()) {
+			result.push_back(row.mediaPath);
+		}
+		if (!row.hqThumbPath.empty()) {
+			result.push_back(row.hqThumbPath);
+		}
+	}
+	return result;
+}
+
+} // namespace
+
+std::vector<std::string> getDeletedMediaPathsByMessage(ID userId, ID dialogId, ID messageId) {
+	std::lock_guard lock(databaseMutex);
+	try {
+		return CollectMediaPaths(storage.get_all<DeletedMessage>(
+			where(
+				column<DeletedMessage>(&DeletedMessage::userId) == userId and
+				column<DeletedMessage>(&DeletedMessage::dialogId) == dialogId and
+				column<DeletedMessage>(&DeletedMessage::messageId) == messageId
+			)
+		));
+	} catch (const std::exception &) {
+		return {};
+	}
+}
+
+std::vector<std::string> getDeletedMediaPathsByTopic(ID userId, ID dialogId, ID topicId) {
+	std::lock_guard lock(databaseMutex);
+	try {
+		return CollectMediaPaths(storage.get_all<DeletedMessage>(
+			where(
+				column<DeletedMessage>(&DeletedMessage::userId) == userId and
+				column<DeletedMessage>(&DeletedMessage::dialogId) == dialogId and
+				(column<DeletedMessage>(&DeletedMessage::topicId) == topicId or topicId == 0)
+			)
+		));
+	} catch (const std::exception &) {
+		return {};
+	}
+}
+
 template<typename T>
 std::vector<T> getAllT() {
 	std::lock_guard lock(databaseMutex);

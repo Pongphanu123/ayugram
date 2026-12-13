@@ -30,6 +30,10 @@ std::vector<DeletedMessage> getDeletedMessages(ID userId, ID dialogId, ID topicI
 bool hasDeletedMessages(ID userId, ID dialogId, ID topicId);
 void removeDeletedMessage(ID userId, ID dialogId, ID messageId);
 void clearDeletedMessages(ID userId, ID dialogId, ID topicId);
+// Snapshot file paths (mediaPath + hqThumbPath) of deleted rows that are
+// about to be removed, so callers can delete the files alongside the rows.
+std::vector<std::string> getDeletedMediaPathsByMessage(ID userId, ID dialogId, ID messageId);
+std::vector<std::string> getDeletedMediaPathsByTopic(ID userId, ID dialogId, ID topicId);
 
 std::vector<RegexFilter> getAllRegexFilters();
 RegexFilter getById(std::vector<char> id);

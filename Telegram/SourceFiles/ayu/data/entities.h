@@ -10,6 +10,15 @@
 
 using ID = long long;
 
+// Stored in AyuMessageBase.documentType (existing column, no schema change).
+enum class AyuMediaKind : int {
+	None = 0,
+	Photo = 1,
+	PhotoThumb = 2,
+	DocumentFile = 3,
+	DocThumb = 4,
+};
+
 class AyuMessageBase
 {
 public:

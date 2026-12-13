@@ -39,6 +39,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_chat.h"
 #include "data/data_chat_filters.h"
 #include "data/data_cloud_themes.h"
+#include "data/data_document.h"
 #include "data/data_download_manager.h"
 #include "data/data_emoji_statuses.h"
 #include "data/data_file_origin.h"
@@ -52,6 +53,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_media_rotation.h"
 #include "data/data_message_reactions.h"
 #include "data/data_peer_values.h"
+#include "data/data_photo.h"
 #include "data/data_poll.h"
 #include "data/data_premium_limits.h"
 #include "data/data_replies_list.h"
@@ -3217,11 +3219,56 @@ void Session::updateEditedMessage(const MTPMessage &data) {
 		const auto unchanged = edit.richPage
 			? (Iv::FlattenRichPageSummary(edit.richPage) == msg)
 			: (edit.textWithEntities == msg);
-		if (unchanged || msg.empty()) {
-			goto proceed;
-		}
+		const auto textChanged = !unchanged;
 
-		AyuMessages::addEditedMessage(existing);
+		// Media kind: 0 = none, 1 = photo, 2 = document.
+		auto existingKind = 0;
+		auto existingId = uint64(0);
+		if (const auto media = existing->media()) {
+			if (const auto photo = media->photo()) {
+				existingKind = 1;
+				existingId = static_cast<uint64>(photo->id);
+			} else if (const auto document = media->document()) {
+				existingKind = 2;
+				existingId = static_cast<uint64>(document->id);
+			}
+		}
+		auto newKind = 0;
+		auto newId = uint64(0);
+		if (edit.mtpMedia) {
+			edit.mtpMedia->match(
+				[&](const MTPDmessageMediaPhoto &data) {
+					newKind = 1;
+					if (const auto photo = data.vphoto()) {
+						photo->match(
+							[&](const MTPDphoto &photo) {
+								newId = static_cast<uint64>(photo.vid().v);
+							},
+							[](const MTPDphotoEmpty &) {
+							});
+					}
+				},
+				[&](const MTPDmessageMediaDocument &data) {
+					newKind = 2;
+					if (const auto document = data.vdocument()) {
+						document->match(
+							[&](const MTPDdocument &document) {
+								newId = static_cast<uint64>(
+									document.vid().v);
+							},
+							[](const MTPDdocumentEmpty &) {
+							});
+					}
+				},
+				[](const auto &) {
+				});
+		}
+		const auto mediaChanged = (newKind != existingKind)
+			|| (newId != existingId);
+
+		if (textChanged || mediaChanged) {
+			AyuMessages::addEditedMessage(existing);
+		}
 	}
 
 	FiltersController::invalidate(existing);
