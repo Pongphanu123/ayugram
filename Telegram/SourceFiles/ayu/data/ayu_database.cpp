@@ -426,19 +426,24 @@ void UpdateMediaByIdentity(
 		const std::string &mimeType,
 		const std::vector<char> &documentAttributesSerialized) {
 	try {
-		storage.update_all(
-			set(
-				c(&Message::mediaPath) = mediaPath,
-				c(&Message::documentType) = documentType,
-				c(&Message::mimeType) = mimeType,
-				c(&Message::documentAttributesSerialized) = documentAttributesSerialized
-			),
+		// NOTE: update_all/set with c(&Message::field) does not compile here
+		// because the fields live in AyuMessageBase (sqlite_orm pick_table
+		// cannot deduce the derived table from base-class member pointers).
+		// Fetch-and-replace mirrors the proven patterns in this file.
+		auto rows = storage.get_all<Message>(
 			where(
-				c(&Message::userId) == userId and
-				c(&Message::dialogId) == dialogId and
-				c(&Message::messageId) == messageId and
-				c(&Message::entityCreateDate) == entityCreateDate
+				column<Message>(&Message::userId) == userId and
+				column<Message>(&Message::dialogId) == dialogId and
+				column<Message>(&Message::messageId) == messageId and
+				column<Message>(&Message::entityCreateDate) == entityCreateDate
 			));
+		for (auto &row : rows) {
+			row.mediaPath = mediaPath;
+			row.documentType = documentType;
+			row.mimeType = mimeType;
+			row.documentAttributesSerialized = documentAttributesSerialized;
+			storage.replace(row);
+		}
 	} catch (const std::exception &) {
 	}
 }
