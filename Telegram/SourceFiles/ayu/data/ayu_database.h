@@ -34,6 +34,8 @@ void clearDeletedMessages(ID userId, ID dialogId, ID topicId);
 // about to be removed, so callers can delete the files alongside the rows.
 std::vector<std::string> getDeletedMediaPathsByMessage(ID userId, ID dialogId, ID messageId);
 std::vector<std::string> getDeletedMediaPathsByTopic(ID userId, ID dialogId, ID topicId);
+void updateEditedMessageMediaByIdentity(ID userId, ID dialogId, ID messageId, int entityCreateDate, const std::string &mediaPath, int documentType, const std::string &mimeType, const std::vector<char> &documentAttributesSerialized);
+void updateDeletedMessageMediaByIdentity(ID userId, ID dialogId, ID messageId, int entityCreateDate, const std::string &mediaPath, int documentType, const std::string &mimeType, const std::vector<char> &documentAttributesSerialized);
 
 std::vector<RegexFilter> getAllRegexFilters();
 RegexFilter getById(std::vector<char> id);

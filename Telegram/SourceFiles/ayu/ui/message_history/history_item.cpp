@@ -149,12 +149,8 @@ void GenerateItems(
 	const auto addMediaMessage = [&]() -> bool {
 		const auto kind = static_cast<AyuMediaKind>(message.documentType);
 		const auto mediaPath = QString::fromStdString(message.mediaPath);
-		if (mediaPath.isEmpty() || !QFileInfo::exists(mediaPath)) {
-			return false;
-		}
-		if (kind == AyuMediaKind::Photo
-			|| kind == AyuMediaKind::PhotoThumb) {
-			const auto image = Images::Read({ .path = mediaPath }).image;
+		const auto addPhotoMessage = [&](const QString &path, uint64 salt) -> bool {
+			const auto image = Images::Read({ .path = path }).image;
 			if (image.isNull()) {
 				return false;
 			}
@@ -165,7 +161,7 @@ void GenerateItems(
 				? date
 				: base::unixtime::now();
 			const auto photo = history->session().data().photo(
-				DeterministicSnapshotId(message.fakeId, 1),
+				DeterministicSnapshotId(message.fakeId, salt),
 				uint64(0),
 				QByteArray(),
 				photoDate,
@@ -183,24 +179,67 @@ void GenerateItems(
 				photo,
 				textAndEntities));
 			return true;
-		}
-		if (kind == AyuMediaKind::DocumentFile
-			|| kind == AyuMediaKind::DocThumb) {
-			const auto info = QFileInfo(mediaPath);
+		};
+		const auto addDocumentMessage = [&](
+				const QString &path,
+				uint64 salt,
+				const QString &mimeOverride) -> bool {
+			const auto info = QFileInfo(path);
 			const auto doc = history->session().data().document(
-				DeterministicSnapshotId(message.fakeId, 2));
+				DeterministicSnapshotId(message.fakeId, salt));
 			doc->size = info.size();
 			doc->date = date;
-			if (!message.mimeType.empty()) {
-				doc->setMimeString(
-					QString::fromStdString(message.mimeType));
+			const auto mime = !mimeOverride.isEmpty()
+				? mimeOverride
+				: QString::fromStdString(message.mimeType);
+			if (!mime.isEmpty()) {
+				doc->setMimeString(mime);
 			}
-			doc->setLocation(Core::FileLocation(mediaPath));
+			if (!message.documentAttributesSerialized.empty()) {
+				AyuMapper::applyDocumentAttributes(
+					doc,
+					message.documentAttributesSerialized);
+			}
+			doc->setLocation(Core::FileLocation(path));
 			addPart(history->makeMessage(
 				makeFields(),
 				doc,
 				textAndEntities));
 			return true;
+		};
+		if (kind == AyuMediaKind::Photo
+			|| kind == AyuMediaKind::PhotoThumb) {
+			if (mediaPath.isEmpty() || !QFileInfo::exists(mediaPath)) {
+				return false;
+			}
+			if (QFileInfo(mediaPath).suffix().compare(
+				QStringLiteral("mp4"),
+				Qt::CaseInsensitive) == 0) {
+				// Photo snapshots with video bytes (.mp4) cannot go
+				// through Images::Read; render them as documents.
+				const auto mime = !message.mimeType.empty()
+					? QString::fromStdString(message.mimeType)
+					: QStringLiteral("video/mp4");
+				return addDocumentMessage(mediaPath, 3, mime);
+			}
+			return addPhotoMessage(mediaPath, 1);
+		}
+		if (kind == AyuMediaKind::DocumentFile
+			|| kind == AyuMediaKind::DocThumb) {
+			if (!mediaPath.isEmpty() && QFileInfo::exists(mediaPath)) {
+				return addDocumentMessage(mediaPath, 2, QString());
+			}
+			if (kind == AyuMediaKind::DocumentFile) {
+				// Provisional streamed-video row (or a failed async
+				// download): show the stored thumbnail while the
+				// snapshot file is missing.
+				const auto thumbPath =
+					QString::fromStdString(message.hqThumbPath);
+				if (!thumbPath.isEmpty() && QFileInfo::exists(thumbPath)) {
+					return addPhotoMessage(thumbPath, 4);
+				}
+			}
+			return false;
 		}
 		return false;
 	};

@@ -415,6 +415,34 @@ void clearDeletedMessages(ID userId, ID dialogId, ID topicId) {
 
 namespace {
 
+template<typename Message>
+void UpdateMediaByIdentity(
+		ID userId,
+		ID dialogId,
+		ID messageId,
+		int entityCreateDate,
+		const std::string &mediaPath,
+		int documentType,
+		const std::string &mimeType,
+		const std::vector<char> &documentAttributesSerialized) {
+	try {
+		storage.update_all(
+			set(
+				c(&Message::mediaPath) = mediaPath,
+				c(&Message::documentType) = documentType,
+				c(&Message::mimeType) = mimeType,
+				c(&Message::documentAttributesSerialized) = documentAttributesSerialized
+			),
+			where(
+				c(&Message::userId) == userId and
+				c(&Message::dialogId) == dialogId and
+				c(&Message::messageId) == messageId and
+				c(&Message::entityCreateDate) == entityCreateDate
+			));
+	} catch (const std::exception &) {
+	}
+}
+
 std::vector<std::string> CollectMediaPaths(const std::vector<DeletedMessage> &rows) {
 	std::vector<std::string> result;
 	for (const auto &row : rows) {
@@ -458,6 +486,32 @@ std::vector<std::string> getDeletedMediaPathsByTopic(ID userId, ID dialogId, ID 
 	} catch (const std::exception &) {
 		return {};
 	}
+}
+
+void updateEditedMessageMediaByIdentity(ID userId, ID dialogId, ID messageId, int entityCreateDate, const std::string &mediaPath, int documentType, const std::string &mimeType, const std::vector<char> &documentAttributesSerialized) {
+	std::lock_guard lock(databaseMutex);
+	UpdateMediaByIdentity<EditedMessage>(
+		userId,
+		dialogId,
+		messageId,
+		entityCreateDate,
+		mediaPath,
+		documentType,
+		mimeType,
+		documentAttributesSerialized);
+}
+
+void updateDeletedMessageMediaByIdentity(ID userId, ID dialogId, ID messageId, int entityCreateDate, const std::string &mediaPath, int documentType, const std::string &mimeType, const std::vector<char> &documentAttributesSerialized) {
+	std::lock_guard lock(databaseMutex);
+	UpdateMediaByIdentity<DeletedMessage>(
+		userId,
+		dialogId,
+		messageId,
+		entityCreateDate,
+		mediaPath,
+		documentType,
+		mimeType,
+		documentAttributesSerialized);
 }
 
 template<typename T>

@@ -8,6 +8,7 @@
 
 #include "apiwrap.h"
 #include "api/api_text_entities.h"
+#include "data/data_document.h"
 #include "history/history.h"
 #include "history/history_item.h"
 #include "history/history_item_components.h"
@@ -91,6 +92,81 @@ std::pair<std::string, std::vector<char>> serializeTextWithEntities(not_null<His
 
 MTPVector<MTPMessageEntity> deserializeTextWithEntities(std::vector<char> serialized) {
 	return deserializeObject<MTPVector<MTPMessageEntity>>(serialized);
+}
+
+std::vector<char> serializeDocumentAttributes(not_null<DocumentData*> document) {
+	// Mirrors Api::ComposeSendingDocumentAttributes (api/api_media.cpp):
+	// DocumentData does not retain the raw MTP attributes, so they are
+	// reconstructed from the parsed fields. Sticker/voice/round documents
+	// are filtered out by callers before this is used.
+	auto attributes = QVector<MTPDocumentAttribute>();
+	if (!document->filename().isEmpty()) {
+		attributes.push_back(MTP_documentAttributeFilename(
+			MTP_string(document->filename())));
+	}
+	const auto dimensions = document->dimensions;
+	const auto animated = (document->type == AnimatedDocument);
+	if (dimensions.width() > 0 && dimensions.height() > 0) {
+		if (document->hasDuration() && !document->hasMimeType(QStringLiteral("image/gif"))) {
+			auto flags = MTPDdocumentAttributeVideo::Flags(0);
+			using VideoFlag = MTPDdocumentAttributeVideo::Flag;
+			if (document->isVideoMessage()) {
+				flags |= VideoFlag::f_round_message;
+			}
+			if (document->supportsStreaming()) {
+				flags |= VideoFlag::f_supports_streaming;
+			}
+			if (!animated && document->isSilentVideo()) {
+				flags |= VideoFlag::f_nosound;
+			}
+			const auto video = document->video();
+			const auto startTs = video ? video->startTs : crl::time(0);
+			if (startTs > 0) {
+				flags |= VideoFlag::f_video_start_ts;
+			}
+			attributes.push_back(MTP_documentAttributeVideo(
+				MTP_flags(flags),
+				MTP_double(document->duration() / 1000.),
+				MTP_int(dimensions.width()),
+				MTP_int(dimensions.height()),
+				MTPint(), // preload_prefix_size
+				MTP_double(startTs / 1000.), // video_start_ts
+				MTPstring())); // video_codec
+		} else {
+			attributes.push_back(MTP_documentAttributeImageSize(
+				MTP_int(dimensions.width()),
+				MTP_int(dimensions.height())));
+		}
+	}
+	if (animated) {
+		attributes.push_back(MTP_documentAttributeAnimated());
+	} else if (const auto song = document->song()) {
+		const auto flags = MTPDdocumentAttributeAudio::Flag::f_title
+			| MTPDdocumentAttributeAudio::Flag::f_performer;
+		attributes.push_back(MTP_documentAttributeAudio(
+			MTP_flags(flags),
+			MTP_int(document->duration() / 1000),
+			MTP_string(song->title),
+			MTP_string(song->performer),
+			MTPstring()));
+	}
+	if (attributes.isEmpty()) {
+		return {};
+	}
+	return serializeObject(MTP_vector<MTPDocumentAttribute>(attributes));
+}
+
+void applyDocumentAttributes(
+		not_null<DocumentData*> document,
+		const std::vector<char> &serialized) {
+	if (serialized.empty()) {
+		return;
+	}
+	const auto attributes = deserializeObject<MTPVector<MTPDocumentAttribute>>(
+		serialized);
+	if (!attributes.v.isEmpty()) {
+		document->setattributes(attributes.v);
+	}
 }
 
 int mapItemFlagsToMTPFlags(not_null<HistoryItem*> item) {
