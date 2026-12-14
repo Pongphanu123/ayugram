@@ -27,6 +27,7 @@
 
 #include <memory>
 #include <optional>
+#include <set>
 
 namespace AyuMessages {
 
@@ -43,6 +44,14 @@ std::vector<AyuMessageBase> convertToBase(const std::vector<DerivedMessage> &mes
 namespace {
 
 constexpr auto kMaxSnapshotFileSize = qint64(100) * 1024 * 1024;
+constexpr auto kMaxConcurrentDocumentSnapshotDownloads = std::size_t(2);
+
+// Main-thread only: snapshot starts and completions run on the main
+// thread, so this in-flight tracking needs no locking.
+[[nodiscard]] std::set<DocumentId> &InFlightDocumentSnapshotDownloads() {
+	static auto inFlight = std::set<DocumentId>();
+	return inFlight;
+}
 
 [[nodiscard]] QString SnapshotDir(ID userId) {
 	return cWorkingDir()
@@ -81,12 +90,8 @@ bool WriteSnapshotBytes(const QString &dest, const QByteArray &bytes) {
 }
 
 struct PendingSnapshotDownload {
-	enum class Kind { Document, Photo };
-
-	Kind kind = Kind::Document;
 	Main::Session *session = nullptr;
 	DocumentData *document = nullptr;
-	PhotoData *photo = nullptr;
 	// Row identity for the deferred DB media update.
 	ID userId = 0;
 	ID dialogId = 0;
@@ -130,6 +135,7 @@ void CompleteDocumentSnapshotDownload(
 		return;
 	}
 	state->finished = true;
+	InFlightDocumentSnapshotDownloads().erase(state->documentId);
 	state->lifetime.destroy();
 
 	auto source = QString();
@@ -178,6 +184,13 @@ void CompleteDocumentSnapshotDownload(
 }
 
 void StartDocumentSnapshotDownload(const PendingSnapshotDownload &pending) {
+	auto &inFlight = InFlightDocumentSnapshotDownloads();
+	if (inFlight.count(pending.document->id) != 0
+		|| inFlight.size() >= kMaxConcurrentDocumentSnapshotDownloads) {
+		return;
+	}
+	inFlight.insert(pending.document->id);
+
 	auto state = std::make_shared<DocumentDownloadState>();
 	state->weakSession = base::make_weak(pending.session);
 	state->documentId = pending.document->id;
@@ -192,6 +205,23 @@ void StartDocumentSnapshotDownload(const PendingSnapshotDownload &pending) {
 	state->attributesSerialized = pending.attributesSerialized;
 
 	const auto document = not_null<DocumentData*>(pending.document);
+	if (const auto view = document->activeMediaView()) {
+		const auto bytes = view->bytes();
+		if (!bytes.isEmpty() && !document->loading()) {
+			// The media is already loaded in memory. Calling save()
+			// could repoint the live document location to our temp
+			// file, which completion later deletes, so write the
+			// bytes directly and finish through the completion path.
+			if (bytes.size() == state->expectedSize
+				&& WriteSnapshotBytes(state->destPath, bytes)) {
+				CompleteDocumentSnapshotDownload(state, document);
+			} else {
+				InFlightDocumentSnapshotDownloads().erase(
+					state->documentId);
+			}
+			return;
+		}
+	}
 	if (!document->loading()) {
 		// Explicit-download path used by the document view; a loader that
 		// is already running (e.g. a user download) is left untouched and
@@ -209,135 +239,11 @@ void StartDocumentSnapshotDownload(const PendingSnapshotDownload &pending) {
 	}) | rpl::on_next([state](not_null<DocumentData*> changed) {
 		if (!state->weakSession.get()) {
 			const auto keepAlive = state;
+			InFlightDocumentSnapshotDownloads().erase(state->documentId);
 			state->lifetime.destroy();
 			return;
 		}
 		CompleteDocumentSnapshotDownload(state, changed);
-	}, state->lifetime);
-}
-
-struct PhotoDownloadState {
-	base::weak_ptr<Main::Session> weakSession;
-	std::shared_ptr<Data::PhotoMedia> view;
-	PhotoId photoId = 0;
-	ID userId = 0;
-	ID dialogId = 0;
-	int messageId = 0;
-	int entityCreateDate = 0;
-	rpl::lifetime lifetime;
-	bool finished = false;
-};
-
-void CompletePhotoSnapshotDownload(
-		std::shared_ptr<PhotoDownloadState> state) {
-	if (state->finished) {
-		return;
-	}
-	const auto *session = state->weakSession.get();
-	const auto view = state->view;
-	if (!session || !view || !view->loaded()) {
-		return;
-	}
-	state->finished = true;
-	state->lifetime.destroy();
-
-	const auto photo = session->data().photo(state->photoId);
-	const auto large = Data::PhotoSize::Large;
-	const auto isVideo = photo->hasVideo()
-		&& !view->videoContent(large).isEmpty();
-	const auto bytes = isVideo
-		? view->videoContent(large)
-		: view->imageBytes(large);
-	if (!bytes.isEmpty() && bytes.size() > kMaxSnapshotFileSize) {
-		return;
-	}
-	auto identity = AyuMessageBase();
-	identity.userId = state->userId;
-	identity.dialogId = state->dialogId;
-	identity.messageId = state->messageId;
-	identity.entityCreateDate = state->entityCreateDate;
-	const auto dest = SnapshotPath(
-		identity,
-		static_cast<uint64>(photo->id),
-		isVideo ? u"mp4"_q : u"jpg"_q);
-	if (!view->saveToFile(dest)) {
-		return;
-	}
-	const auto documentType = static_cast<int>(AyuMediaKind::Photo);
-	AyuDatabase::updateEditedMessageMediaByIdentity(
-		state->userId,
-		state->dialogId,
-		state->messageId,
-		state->entityCreateDate,
-		dest.toStdString(),
-		documentType,
-		std::string(),
-		std::vector<char>());
-	AyuDatabase::updateDeletedMessageMediaByIdentity(
-		state->userId,
-		state->dialogId,
-		state->messageId,
-		state->entityCreateDate,
-		dest.toStdString(),
-		documentType,
-		std::string(),
-		std::vector<char>());
-}
-
-void StartPhotoSnapshotDownload(const PendingSnapshotDownload &pending) {
-	const auto photo = not_null<PhotoData*>(pending.photo);
-	const auto view = photo->createMediaView();
-	if (!view) {
-		return;
-	}
-	view->wanted(Data::PhotoSize::Large, pending.origin);
-	if (photo->hasVideo()) {
-		view->videoWanted(Data::PhotoSize::Large, pending.origin);
-	}
-
-	auto state = std::make_shared<PhotoDownloadState>();
-	state->weakSession = base::make_weak(pending.session);
-	state->view = view;
-	state->photoId = photo->id;
-	state->userId = pending.userId;
-	state->dialogId = pending.dialogId;
-	state->messageId = pending.messageId;
-	state->entityCreateDate = pending.entityCreateDate;
-
-	if (view->loaded()) {
-		CompletePhotoSnapshotDownload(state);
-		return;
-	}
-	const auto *session = pending.session;
-	session->downloaderTaskFinished(
-	) | rpl::filter([state] {
-		return state->weakSession.get() && state->view->loaded();
-	}) | rpl::on_next([state] {
-		CompletePhotoSnapshotDownload(state);
-	}, state->lifetime);
-	session->data().photoLoadProgress(
-	) | rpl::filter([state](not_null<PhotoData*> changed) {
-		return changed->id == state->photoId;
-	}) | rpl::on_next([state] {
-		if (state->finished) {
-			return;
-		}
-		if (!state->weakSession.get()) {
-			const auto keepAlive = state;
-			state->finished = true;
-			state->lifetime.destroy();
-			return;
-		}
-		if (state->view->loaded()) {
-			CompletePhotoSnapshotDownload(state);
-			return;
-		}
-		const auto *session = state->weakSession.get();
-		if (!session->data().photo(state->photoId)->loading()) {
-			const auto keepAlive = state;
-			state->finished = true;
-			state->lifetime.destroy();
-		}
 	}, state->lifetime);
 }
 
@@ -346,11 +252,7 @@ void StartPendingSnapshotDownload(
 	if (!pending.has_value()) {
 		return;
 	}
-	if (pending->kind == PendingSnapshotDownload::Kind::Document) {
-		StartDocumentSnapshotDownload(*pending);
-	} else {
-		StartPhotoSnapshotDownload(*pending);
-	}
+	StartDocumentSnapshotDownload(*pending);
 }
 
 void FillMediaSnapshot(
@@ -373,17 +275,22 @@ void FillMediaSnapshot(
 		if (view && view->loaded()) {
 			const auto isVideo = photo->hasVideo()
 				&& !view->videoContent(Data::PhotoSize::Large).isEmpty();
-			const auto dest = SnapshotPath(
-				message,
-				static_cast<uint64>(photo->id),
-				isVideo ? u"mp4"_q : u"jpg"_q);
-			if (!QFileInfo::exists(dest) && !view->saveToFile(dest)) {
-				QFile::remove(dest);
+			const auto wouldBeBytes = isVideo
+				? view->videoContent(Data::PhotoSize::Large)
+				: view->imageBytes(Data::PhotoSize::Large);
+			if (wouldBeBytes.size() <= kMaxSnapshotFileSize) {
+				const auto dest = SnapshotPath(
+					message,
+					static_cast<uint64>(photo->id),
+					isVideo ? u"mp4"_q : u"jpg"_q);
+				if (!QFileInfo::exists(dest) && !view->saveToFile(dest)) {
+					QFile::remove(dest);
+					return;
+				}
+				message.mediaPath = dest.toStdString();
+				message.documentType = static_cast<int>(AyuMediaKind::Photo);
 				return;
 			}
-			message.mediaPath = dest.toStdString();
-			message.documentType = static_cast<int>(AyuMediaKind::Photo);
-			return;
 		}
 		auto bytes = view
 			? view->imageBytes(Data::PhotoSize::Thumbnail)
@@ -405,19 +312,6 @@ void FillMediaSnapshot(
 			}
 			message.mediaPath = dest.toStdString();
 			message.documentType = static_cast<int>(AyuMediaKind::PhotoThumb);
-			if (pending) {
-				*pending = PendingSnapshotDownload{
-					.kind = PendingSnapshotDownload::Kind::Photo,
-					.session = &item->history()->owner().session(),
-					.photo = photo,
-					.userId = message.userId,
-					.dialogId = message.dialogId,
-					.messageId = message.messageId,
-					.entityCreateDate = message.entityCreateDate,
-					.origin = item->fullId(),
-					.destPath = dest,
-				};
-			}
 		}
 		return;
 	}
@@ -494,7 +388,6 @@ void FillMediaSnapshot(
 		message.hqThumbPath = thumbDest.toStdString();
 		const auto dest = SnapshotPath(message, doc->id, ext);
 		*pending = PendingSnapshotDownload{
-			.kind = PendingSnapshotDownload::Kind::Document,
 			.session = &item->history()->owner().session(),
 			.document = doc,
 			.userId = message.userId,

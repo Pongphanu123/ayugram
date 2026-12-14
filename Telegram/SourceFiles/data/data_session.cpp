@@ -3225,7 +3225,10 @@ void Session::updateEditedMessage(const MTPMessage &data) {
 		auto existingKind = 0;
 		auto existingId = uint64(0);
 		if (const auto media = existing->media()) {
-			if (const auto photo = media->photo()) {
+			if (media->webpage()) {
+				// A webpage preview photo is not message media.
+				existingKind = 0;
+			} else if (const auto photo = media->photo()) {
 				existingKind = 1;
 				existingId = static_cast<uint64>(photo->id);
 			} else if (const auto document = media->document()) {

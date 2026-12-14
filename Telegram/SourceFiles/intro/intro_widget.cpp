@@ -110,6 +110,8 @@ Widget::Widget(
 		crl::on_main(this, [=] { createLanguageLink(); });
 	}, lifetime());
 
+	getNearestDC();
+
 	switch (point) {
 	case EnterPoint::Phone:
 		appendStep(new PhoneWidget(this, _account, getData()));

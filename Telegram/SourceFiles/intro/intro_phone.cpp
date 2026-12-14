@@ -196,6 +196,11 @@ void PhoneWidget::submit() {
 		}
 	}
 
+	// Destroy a stale unauthenticated key persisted by a previous
+	// attempt, before the first api() call below caches a sender
+	// bound to the current MTP instance.
+	account().destroyStaleAuthorizationKeys();
+
 	hidePhoneError();
 
 	_checkRequestTimer.callEach(1000);
